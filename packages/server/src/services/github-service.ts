@@ -1871,8 +1871,9 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             selections: () =>
               selections.filter(({ url }) => isObserved(url)).map(({ graphql }) => graphql),
           });
-          if (!response.rateLimit)
-            throw new Error("GitHub returned no rate limit for the polling request.");
+          // GitHub Enterprise Server with rate limiting disabled answers
+          // `rateLimit: null`; the shared poll reader already treats that as
+          // unlimited, so watches must too.
           const data = { ...response.aliases };
           const errors = z
             .array(z.object({ path: z.array(z.union([z.string(), z.number()])).optional() }))
