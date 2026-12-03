@@ -5180,6 +5180,49 @@ describe("exact GitHub pull request observations", () => {
       vi.useRealTimers();
     }
   });
+
+  it("watches a pull request on a host with rate limiting disabled", async () => {
+    vi.useFakeTimers();
+    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+    const pr = {
+      state: "OPEN",
+      headRefOid: "abc",
+      reviewDecision: null,
+      statusCheckRollup: null,
+      comments: empty,
+      reviews: empty,
+      reviewThreads: empty,
+    };
+    // GitHub Enterprise Server answers `rateLimit: null` when rate limiting is
+    // disabled, and `gh api rate_limit` returns 404.
+    const runner = createRunner([
+      "", // gh auth status --hostname ghe.example.com
+      JSON.stringify({ data: { rateLimit: null, request0: { pullRequest: pr } } }),
+    ]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "gh",
+    });
+    const received: unknown[] = [];
+    const errors: unknown[] = [];
+    try {
+      service.changeRequests.observe("https://ghe.example.com/owner/repo/pull/1", {
+        async snapshot(snapshot) {
+          received.push(snapshot);
+        },
+        error(error) {
+          errors.push(error);
+        },
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      expect(errors).toEqual([]);
+      expect(runner.calls[0]?.args).toEqual(["auth", "status", "--hostname", "ghe.example.com"]);
+      expect(received).toEqual([expect.objectContaining({ headSha: "abc" })]);
+    } finally {
+      service.dispose?.();
+      vi.useRealTimers();
+    }
+  });
 });
 
 it("batches co-due workspace discovery and exact PR reads with one check rollup", async () => {
