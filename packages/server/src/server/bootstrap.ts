@@ -1359,6 +1359,7 @@ async function assemblePaseoDaemon({
         createRealpathAwarePathMatcher(workspace.cwd)(cwd)
       );
     },
+    peekWorkspaceLabels: (workspaceId) => workspaceRegistry.peekSync(workspaceId)?.labels,
     logger,
   });
   const agentProjector = new AgentProjector({

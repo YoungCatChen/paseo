@@ -214,6 +214,7 @@ import {
   type DaemonBackgroundWorkKey,
 } from "./background-work/index.js";
 import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
+import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import {
   buildSessionConfig,
@@ -828,6 +829,11 @@ export interface AgentManagerOptions {
   resolvePaseoToolPolicy?: (provider: AgentProvider) => ProviderPaseoToolsPolicy | undefined;
   /** Resolve project-resource trust by opaque workspace ID. Missing/error is untrusted. */
   resolveWorkspaceProjectResourceApproval?: (workspaceId: string, cwd: string) => Promise<boolean>;
+  /**
+   * The workspace's label names, read synchronously from the registry's current state.
+   * Undefined when the workspace or its labels are unknown.
+   */
+  peekWorkspaceLabels?: (workspaceId: string) => readonly string[] | undefined;
   appendSystemPrompt?: string;
   /** Whether interactive agents also get Paseo's built-in system prompt. */
   defaultSystemPromptEnabled?: boolean;
@@ -950,6 +956,9 @@ export type AttentionState =
 function raisesAttention(agent: Pick<ManagedAgent, "internal" | "background">): boolean {
   return !agent.internal && !agent.background;
 }
+
+/** Finishes in a workspace with this label stay read and send no notification. */
+const MUTE_WORKSPACE_LABEL_KEY = workspaceLabelKey("mute");
 
 /** The attention a read agent gets back when marked unread; null while it is still working. */
 function unreadAttentionReason(status: AgentLifecycleStatus): "finished" | "error" | null {
@@ -1716,6 +1725,7 @@ export class AgentManager {
   private readonly resolveWorkspaceProjectResourceApproval:
     | AgentManagerOptions["resolveWorkspaceProjectResourceApproval"]
     | undefined;
+  private readonly peekWorkspaceLabels: AgentManagerOptions["peekWorkspaceLabels"];
   private acceptingAgentRegistrations = true;
 
   constructor(options: AgentManagerOptions) {
@@ -1732,6 +1742,7 @@ export class AgentManager {
     this.configurePaseoTools(options);
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
+    this.peekWorkspaceLabels = options.peekWorkspaceLabels;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.defaultSystemPromptEnabled = options.defaultSystemPromptEnabled === true;
     this.resolvePaseoToolsConfig =
@@ -9942,8 +9953,12 @@ export class AgentManager {
       return this.raiseErrorAttention(agent);
     }
 
+    // A muted finish neither raises nor re-notifies; an unread state the agent already has stays.
     const finished =
-      previousStatus === "running" && currentStatus === "idle" && outcome?.type !== "turn_canceled";
+      previousStatus === "running" &&
+      currentStatus === "idle" &&
+      outcome?.type !== "turn_canceled" &&
+      !this.isInMutedWorkspace(agent);
     if (agent.attention.requiresAttention) {
       // The unread finish stays the same; the notifier knows whether the user was told about it.
       if (finished && agent.attention.attentionReason === "finished") {
@@ -9962,6 +9977,25 @@ export class AgentManager {
     };
     this.broadcastAgentAttention(agent, "finished", outcome?.turnId);
     return true;
+  }
+
+  /** Whether the agent's workspace has the `mute` label. Unknown workspaces are not muted. */
+  private isInMutedWorkspace(agent: ManagedAgent): boolean {
+    if (!agent.workspaceId || !this.peekWorkspaceLabels) {
+      return false;
+    }
+    try {
+      const labels = this.peekWorkspaceLabels(agent.workspaceId);
+      return (
+        labels?.some((label) => workspaceLabelKey(label) === MUTE_WORKSPACE_LABEL_KEY) ?? false
+      );
+    } catch (err) {
+      this.logger.warn(
+        { err, agentId: agent.id, workspaceId: agent.workspaceId },
+        "Failed to read workspace labels for attention",
+      );
+      return false;
+    }
   }
 
   // The failed state is only shown while error attention is unread, so every new failure raises
